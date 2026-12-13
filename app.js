@@ -1,1 +1,1 @@
-import './client.js?v=2026.10.19.4';
+import './client.js?v=2026.12.12.1';

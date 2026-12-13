@@ -14,9 +14,7 @@ import {PodcastCovers} from './podcast-covers.js?v=2026.10.19.4';
 import {PodcastOffline} from './podcast-offline.js?v=2026.10.19.4';
 import {downloadLabel,showOfflineManager} from './podcast-download-ui.js?v=2026.10.19.4';
 import {MediaControls} from './media-controls.js?v=2026.10.19.4';
-import {updateJLPTLibrary} from './db.js?v=2026.10.19.4';
-import {JLPT_LIBRARY,validateJLPTLibrary,createJLPTUnit,restoreJLPTLibrary,putJLPTUnit} from './jlpt.js?v=2026.10.19.4';
-import {showJLPTLibrary,showJLPTEditor,openJLPTPractice} from './jlpt-ui.js?v=2026.10.19.4';
+import {JLPT_LIBRARY,validateJLPTLibrary,restoreJLPTLibrary} from './jlpt.js?v=2026.10.19.4';
 import {PodcastLibrary,audioTabs} from './podcast-library.js?v=2026.10.19.4';
 import {FAVORITE_LANGUAGE,validPodcastLanguage,showLanguage,languageEpisodes,languageTabs} from './podcast-language.js?v=2026.10.19.4';
 import {bindBookmarkPress} from './bookmark-press.js?v=2026.10.19.4';
@@ -118,7 +116,6 @@ const $=s=>document.querySelector(s);
 const practice=new Practice(audio,()=>updatePracticeLabel());
 const shadowRecordings=new ShadowRecordings({all,read,write,remove});
 let shadowingUI=null,shadowOpening=false,shadowProgressWrites=Promise.resolve();
-let jlptUI=null,jlptOpening=false;
 const esc=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 function time(v){const n=Math.max(0,Math.floor(Number(v)||0));return `${Math.floor(n/60)}:${String(n%60).padStart(2,'0')}`;}
 const size=v=>v>1048576?`${(v/1048576).toFixed(1)} MB`:`${Math.ceil(v/1024)} KB`;
@@ -134,7 +131,7 @@ function updateMediaMetadata(e){
 const transcriptSync=new TranscriptSync({read,write,all,
  canWrite:()=>true,
  published:async(id,link)=>{await acknowledgeTranscriptPublication(id,link);if(episode?.id===id)episode=await read('episodes',id);},
- canApply:(id,{manual=false}={})=>!jlptUI&&(!modal.open||manual||!!modal.querySelector('#sync-catalog-list'))&&(episode?.id!==id||audio.paused&&!practice.enabled&&clipEnd===null),
+ canApply:(id,{manual=false}={})=>(!modal.open||manual||!!modal.querySelector('#sync-catalog-list'))&&(episode?.id!==id||audio.paused&&!practice.enabled&&clipEnd===null),
  apply:async(id,document,link,options)=>{await applyCloudTranscript(id,document,link,options);
   if(episode?.id===id){episode=await read('episodes',id);current=-1;wordCurrent=-1;browseIndex=null;uncoveredSentences.clear();if(view==='player'){if(immersive)renderImmersiveSentence();else renderPlayer();}}
   else if(view==='library'&&!modal.open){rememberLibrary();await renderLibrary();}
@@ -323,31 +320,6 @@ async function renderFavorites(serial){
  main.dataset.libraryPositionKey='favorites/'+(favoriteLanguage||'all')+'/'+(favoriteGroup||'all');libraryPositions.restore(main,main.dataset.libraryPositionKey);
 }
 
-function jlptContext(){return {all,read,open:openModal,modal,report,toast,update:updateJLPTLibrary,start:startJLPT};}
-async function openJLPTLibrary(){await showJLPTLibrary(jlptContext());}
-async function startJLPT(id=episode?.id){
- if(jlptOpening||jlptUI)return;jlptOpening=true;
- try{
-  const units=validateJLPTLibrary((await read('settings',JLPT_LIBRARY))?.value||[]),unit=units.find(u=>u.episodeId===id),source=await read('episodes',id);
-  if(!source||source.language!=='ja'||!source.segments?.length)throw Error('请先为日语音频导入逐字稿。');
-  if(!unit){await showJLPTEditor(jlptContext(),source,createJLPTUnit(source));return;}
-  if(!audioAvailable(source)){await reconnectAudio(source);toast('连接音频后，请从“我的音频 → JLPT 真题练习”继续');return;}
-  if(immersive)toggleImmersive();closeModal();await openEpisode(id);cancelPractice();clipEnd=null;audio.pause();
-  if(audio.readyState<1)await new Promise((resolve,reject)=>{
-   const timer=setTimeout(()=>done(Error('音频加载较慢，请稍后再试。')),15000),loaded=()=>done(),failed=()=>done(Error('音频加载失败，请检查文件或网络。'));
-   function done(error){clearTimeout(timer);audio.removeEventListener('loadedmetadata',loaded);audio.removeEventListener('error',failed);error?reject(error):resolve();}
-   audio.addEventListener('loadedmetadata',loaded,{once:true});audio.addEventListener('error',failed,{once:true});
-  });
-  const prepared=episode;
-  jlptUI=openJLPTPractice({audio,unit,source:prepared,renderSentence:wordsHTML,
-   save:value=>updateJLPTLibrary(items=>putJLPTUnit(items,value)).catch(report),
-   bookmarked:index=>!!sentenceBookmark(episode,episode.segments[index]),bookmark:toggleSentenceBookmark,lookup:showWord,
-   shadow:async index=>{audio.currentTime=prepared.segments[index].start+.005;await startShadowing();},report,toast,
-   closed:()=>{jlptUI=null;audio.playbackRate=prefs.rate;cancelPractice();if(view==='player')renderPlayer();else miniPlayer();updatePlayback();queueMicrotask(()=>transcriptSync.drain().catch(error=>console.warn(error.message)));}
-  });
- }finally{jlptOpening=false;}
-}
-
 let folderNoticeDispose=null;
 async function renderLibrary(){
  folderNoticeDispose?.();folderNoticeDispose=null;
@@ -361,12 +333,12 @@ async function renderLibrary(){
  if(libraryFolder&&libraryFolder!=='unfiled'&&!folder)libraryFolder='';
  const grouped=folderEpisodes(collection,libraryFolder),items=grouped.filter(e=>!filter||e.language===filter);
  const heading=folder?`<div class="folder-nav"><button id="folder-back" aria-label="返回所有音频">‹</button><button id="edit-folder" aria-label="编辑文件夹">···</button></div><header class="folder-heading"><div class="folder-cover">${folderCover(folder)}</div><div><h1>${esc(folder.name)}</h1><small>本机文件夹</small></div></header><div class="folder-count"><strong>${grouped.length}</strong><span>段音频</span></div>`:`<section class="library-intro"><small>随时听，慢慢学。</small><h1>我的声音</h1><p>${collection.length} 段音频 · 本机保存</p></section>`;
- main.innerHTML=`${folder?'':audioTabs('local')}${heading}<div class="library-actions"><button class="primary" id="add-audio">${folder?'添加音频':'导入'}</button><button class="secondary" id="refresh-folder">更新文件夹</button><button class="icon-button" id="library-order" aria-label="排列播放列表">⇅</button></div>${!folder?`<section class="folder-section"><div class="folder-section-title"><h2>我的文件夹</h2><button id="new-folder">＋ 新建</button></div><div class="folder-list">${folders.map(f=>`<div class="folder-swipe-row" data-folder-row="${esc(f.id)}"><button type="button" class="folder-swipe-delete" data-folder-delete="${esc(f.id)}" aria-label="删除文件夹 ${esc(f.name)}" hidden>删除</button><div class="folder-swipe-front"><button class="folder-tile" data-folder="${esc(f.id)}"><span class="folder-cover">${folderCover(f)}</span><span>${esc(f.name)}<small>${collection.filter(e=>e.collectionId===f.id).length} 段音频</small></span><span class="episode-chevron">›</span></button><button type="button" class="folder-swipe-toggle" data-folder-swipe-toggle aria-label="文件夹操作 ${esc(f.name)}" aria-expanded="false">···</button></div></div>`).join('')}</div>${folderNoticeRemaining(folderUndo)?`<div class="folder-delete-notice" role="status"><span>已删除“${esc(folderUndo.folder.name)}”，音频保留</span><button id="undo-folder-delete" data-undo-folder="${esc(folderUndo.folder.id)}" data-undo-token="${esc(folderUndo.token)}">撤销</button><button type="button" data-dismiss-folder-notice aria-label="关闭删除提示">×</button></div>`:''}</section>`:''}${!folder?'<button class="jlpt-entry" id="jlpt-library"><span><strong>JLPT 真题练习</strong><small>整题盲听 · 逐句精听 · 难句复习</small></span><span aria-hidden="true">›</span></button>':''}<div class="library-tools"><div class="filters">${[['','全部'],...Object.entries(LANG)].map(([c,n])=>`<button class="chip ${filter===c?'active':''}" data-filter="${c}">${n}</button>`).join('')}</div><select id="library-sort" class="compact-select" aria-label="音频排序">${[['manual','我的顺序'],['name','文件名顺序'],['newest','最新添加']].map(([v,n])=>`<option value="${v}" ${prefs.playlistSort===v?'selected':''}>${n}</option>`).join('')}</select></div><div class="library-list">${items.length?items.map(e=>`<div class="library-track" data-sort-row="${e.id}"><button class="episode" data-episode="${e.id}"><span class="episode-mark" aria-hidden="true">${{en:'EN',fr:'FR',ja:'日'}[e.language]}</span><span class="episode-info"><span class="episode-title">${esc(e.title)}</span><span class="episode-meta">${esc(folderName(e))} · ${e.duration?time(e.duration):'音频'} · ${e.segments?.length?'有稿':'待转写'}</span><span class="progress-line"><span style="width:${Math.min(100,(e.progress||0)/Math.max(e.duration||1,1)*100)}%"></span></span></span><span class="episode-chevron" aria-hidden="true">›</span></button><button class="drag-handle" data-drag-id="${e.id}" aria-label="拖动排序 ${esc(e.title)}" aria-pressed="false">≡</button></div>`).join(''):`<div class="empty"><h2>${folder?'这个文件夹还没有音频':'留下第一段声音'}</h2><p>${folder?'编辑文件夹，选入已有音频；也可添加新文件。':'从手机“文件”中导入音频或文件夹。'}</p>${folder?'<button class="secondary" id="folder-add-existing">选择已有音频</button>':''}</div>`}</div>`;
+ main.innerHTML=`${folder?'':audioTabs('local')}${heading}<div class="library-actions"><button class="primary" id="add-audio">${folder?'添加音频':'导入'}</button><button class="secondary" id="refresh-folder">更新文件夹</button><button class="icon-button" id="library-order" aria-label="排列播放列表">⇅</button></div>${!folder?`<section class="folder-section"><div class="folder-section-title"><h2>我的文件夹</h2><button id="new-folder">＋ 新建</button></div><div class="folder-list">${folders.map(f=>`<div class="folder-swipe-row" data-folder-row="${esc(f.id)}"><button type="button" class="folder-swipe-delete" data-folder-delete="${esc(f.id)}" aria-label="删除文件夹 ${esc(f.name)}" hidden>删除</button><div class="folder-swipe-front"><button class="folder-tile" data-folder="${esc(f.id)}"><span class="folder-cover">${folderCover(f)}</span><span>${esc(f.name)}<small>${collection.filter(e=>e.collectionId===f.id).length} 段音频</small></span><span class="episode-chevron">›</span></button><button type="button" class="folder-swipe-toggle" data-folder-swipe-toggle aria-label="文件夹操作 ${esc(f.name)}" aria-expanded="false">···</button></div></div>`).join('')}</div>${folderNoticeRemaining(folderUndo)?`<div class="folder-delete-notice" role="status"><span>已删除“${esc(folderUndo.folder.name)}”，音频保留</span><button id="undo-folder-delete" data-undo-folder="${esc(folderUndo.folder.id)}" data-undo-token="${esc(folderUndo.token)}">撤销</button><button type="button" data-dismiss-folder-notice aria-label="关闭删除提示">×</button></div>`:''}</section>`:''}<div class="library-tools"><div class="filters">${[['','全部'],...Object.entries(LANG)].map(([c,n])=>`<button class="chip ${filter===c?'active':''}" data-filter="${c}">${n}</button>`).join('')}</div><select id="library-sort" class="compact-select" aria-label="音频排序">${[['manual','我的顺序'],['name','文件名顺序'],['newest','最新添加']].map(([v,n])=>`<option value="${v}" ${prefs.playlistSort===v?'selected':''}>${n}</option>`).join('')}</select></div><div class="library-list">${items.length?items.map(e=>`<div class="library-track" data-sort-row="${e.id}"><button class="episode" data-episode="${e.id}"><span class="episode-mark" aria-hidden="true">${{en:'EN',fr:'FR',ja:'日'}[e.language]}</span><span class="episode-info"><span class="episode-title">${esc(e.title)}</span><span class="episode-meta">${esc(folderName(e))} · ${e.duration?time(e.duration):'音频'} · ${e.segments?.length?'有稿':'待转写'}</span><span class="progress-line"><span style="width:${Math.min(100,(e.progress||0)/Math.max(e.duration||1,1)*100)}%"></span></span></span><span class="episode-chevron" aria-hidden="true">›</span></button><button class="drag-handle" data-drag-id="${e.id}" aria-label="拖动排序 ${esc(e.title)}" aria-pressed="false">≡</button></div>`).join(''):`<div class="empty"><h2>${folder?'这个文件夹还没有音频':'留下第一段声音'}</h2><p>${folder?'编辑文件夹，选入已有音频；也可添加新文件。':'从手机“文件”中导入音频或文件夹。'}</p>${folder?'<button class="secondary" id="folder-add-existing">选择已有音频</button>':''}</div>`}</div>`;
  folderNoticeDispose=bindFolderNotice(main.querySelector('.folder-delete-notice'),folderUndo,{dismiss:dismissFolderDeleteNotice,report});
  folderSwipeDispose=bindFolderSwipes(main.querySelector('.folder-list'));
  main.querySelectorAll('[data-folder-delete]').forEach(button=>button.onclick=()=>deleteFolder(button.dataset.folderDelete));
  on('#undo-folder-delete','click',event=>deleteFolder(event.currentTarget.dataset.undoFolder,{restore:true,undoToken:event.currentTarget.dataset.undoToken}));
- on('#jlpt-library','click',()=>openJLPTLibrary().catch(report));
+
  bindAudioTabs();on('#new-folder','click',()=>editFolder());on('#edit-folder','click',()=>editFolder(libraryFolder));on('#folder-add-existing','click',()=>editFolder(libraryFolder));on('#folder-back','click',()=>returnToParent());
  document.querySelectorAll('[data-folder]').forEach(b=>b.onclick=()=>{rememberLibrary();libraryFolder=b.dataset.folder;filter='';setAppRoute('folder/'+libraryFolder);renderLibrary();});
  on('#add-audio','click',()=>importAudio(false));on('#refresh-folder','click',()=>importAudio(true));on('#library-order','click',async()=>{await choosePlaylistFolder(libraryFolder);showPlaylist(true);});on('#import-script','click',()=>importScript());on('#edit-document-file','click',editDocumentFile);on('#batch-import-script','click',()=>batchImportScripts().catch(report));
@@ -604,7 +576,7 @@ function transportHTML(){
 function stepSentence(direction){if(episode.segments?.length)jump(direction<0?Math.max(0,(browseIndex??current)-1):Math.min(episode.segments.length-1,(browseIndex??current)+1),true);else if(audioAvailable(episode)){cancelPractice();audio.currentTime=Math.max(0,Math.min(episode.duration,audio.currentTime+direction*10));updatePlayback();}}
 async function playEpisode(id){if(modalCanClose&&!modalCanClose())return;modalCanClose=null;const wasImmersive=immersive;if(immersive)toggleImmersive();closeModal();await openEpisode(id,0);if(episode?.id!==id)return;if(prefs.playbackMode==='shuffle')shuffleQueue.select(id);if(wasImmersive&&episode.segments?.length)toggleImmersive();if(audioAvailable(episode))await togglePlay();else toast('请重新选择原文件或文件夹以播放这一集');}
 async function switchEpisode(direction,automatic=false,{remote=false}={}){
- jlptUI?.close();
+
  shadowingUI?.close();
  const items=await playlistItems(await episodeCollection()),id=playbackTarget(items,episode?.id,{mode:prefs.playbackMode,direction,automatic,shuffle:shuffleQueue});
  if(!id){if(!automatic&&!items.length){toast('播放列表为空，请先选择集数');return;}if(!automatic)toast(direction>0?'已经是最后一集':prefs.playbackMode==='shuffle'?'没有更早的播放记录':'已经是第一集');return;}
@@ -790,7 +762,7 @@ function playFromSentence(si){
  audio.play().catch(reportPlayback);
 }
 async function togglePlay(){
-  if(jlptUI){await jlptUI.session.toggle();return;}
+
   if(shadowingUI?.controller.active){shadowingUI.controller.cancel();return;}
   if(!audioAvailable(episode)){await reconnectAudio();return;}
   if(streamURL(episode)&&!navigator.onLine&&!podcastOffline.ready(episode.id)){toast('这集尚未下载，请联网后播放或下载。');return;}
@@ -806,7 +778,7 @@ function jump(index,play){
   if(play){if(repetitionActive())practice.start(index);audio.play().catch(reportPlayback);}
 }
 function segmentAt(t){const a=episode?.segments||[];let low=0,high=a.length-1,best=-1;while(low<=high){const mid=(low+high)>>1;if(a[mid].start<=t){best=mid;low=mid+1;}else high=mid-1;}return best;}
-function updatePlayback(){if(!episode)return;if(jlptUI&&clipEnd===null){jlptUI.update();mediaControls?.sync();return;}if(shadowingUI?.controller.active){mediaControls?.sync();return;}mediaControls?.sync();if($('#mini-play')){$('#mini-play').textContent=audio.paused?'▶':'Ⅱ';$('#mini-play').setAttribute('aria-label',audio.paused?'播放':'暂停');}let t=audio.getAttribute('src')?audio.currentTime:episode.progress||0;const clipping=clipEnd!==null;if(clipping&&t>=clipEnd){audio.pause();clipEnd=null;}const segments=episode.segments||[];if(!clipping){practice.tick(segments,practiceOptions(prefs));if(practice.waiting)return;}const index=segments.length?Math.max(0,segmentAt(t)):-1;if(index!==current){document.querySelectorAll('.sentence.active').forEach(el=>el.classList.remove('active'));current=index;wordCurrent=-1;autoRevealSuppressed=-1;if(browseIndex===null)revealed=false;const target=$(`[data-sentence="${index}"]`);target?.classList.add('active');if(follow&&!audio.paused&&view==='player'&&!immersive&&!modal.open)scrollSentenceToView(index,'auto');if(immersive&&browseIndex===null)renderImmersiveSentence();}const s=segments[current],word=s?.words?.findIndex(w=>t>=w.start&&t<w.end)??-1;if(word!==wordCurrent){document.querySelectorAll('.word.current').forEach(el=>el.classList.remove('current'));wordCurrent=word;if(word>=0)document.querySelectorAll(`[data-word="${current}:${word}"]`).forEach(el=>el.classList.add('current'));}if($('#elapsed'))$('#elapsed').textContent=time(t);if($('#seek'))$('#seek').value=t;if($('.progress-ruler'))$('.progress-ruler').style.setProperty('--progress',`${Math.min(100,t/Math.max(episode.duration,1)*100)}%`);if(browseIndex===null&&immListening&&prefs.revealAfter&&audio.paused&&!practice.waiting&&!revealed&&autoRevealSuppressed!==index&&s&&t>=s.end-.04){revealed=true;renderImmersiveSentence();}document.querySelectorAll('[data-action="play"]').forEach(b=>{b.textContent=audio.paused&&!practice.waiting?'▶':'Ⅱ';b.setAttribute('aria-label',audio.paused&&!practice.waiting?'播放':'暂停');});}
+function updatePlayback(){if(!episode)return;if(shadowingUI?.controller.active){mediaControls?.sync();return;}mediaControls?.sync();if($('#mini-play')){$('#mini-play').textContent=audio.paused?'▶':'Ⅱ';$('#mini-play').setAttribute('aria-label',audio.paused?'播放':'暂停');}let t=audio.getAttribute('src')?audio.currentTime:episode.progress||0;const clipping=clipEnd!==null;if(clipping&&t>=clipEnd){audio.pause();clipEnd=null;}const segments=episode.segments||[];if(!clipping){practice.tick(segments,practiceOptions(prefs));if(practice.waiting)return;}const index=segments.length?Math.max(0,segmentAt(t)):-1;if(index!==current){document.querySelectorAll('.sentence.active').forEach(el=>el.classList.remove('active'));current=index;wordCurrent=-1;autoRevealSuppressed=-1;if(browseIndex===null)revealed=false;const target=$(`[data-sentence="${index}"]`);target?.classList.add('active');if(follow&&!audio.paused&&view==='player'&&!immersive&&!modal.open)scrollSentenceToView(index,'auto');if(immersive&&browseIndex===null)renderImmersiveSentence();}const s=segments[current],word=s?.words?.findIndex(w=>t>=w.start&&t<w.end)??-1;if(word!==wordCurrent){document.querySelectorAll('.word.current').forEach(el=>el.classList.remove('current'));wordCurrent=word;if(word>=0)document.querySelectorAll(`[data-word="${current}:${word}"]`).forEach(el=>el.classList.add('current'));}if($('#elapsed'))$('#elapsed').textContent=time(t);if($('#seek'))$('#seek').value=t;if($('.progress-ruler'))$('.progress-ruler').style.setProperty('--progress',`${Math.min(100,t/Math.max(episode.duration,1)*100)}%`);if(browseIndex===null&&immListening&&prefs.revealAfter&&audio.paused&&!practice.waiting&&!revealed&&autoRevealSuppressed!==index&&s&&t>=s.end-.04){revealed=true;renderImmersiveSentence();}document.querySelectorAll('[data-action="play"]').forEach(b=>{b.textContent=audio.paused&&!practice.waiting?'▶':'Ⅱ';b.setAttribute('aria-label',audio.paused&&!practice.waiting?'播放':'暂停');});}
 async function saveProgress(){if(episode){if(!activeAudio(audio)||audio.readyState<1)return;episode.progress=audio.currentTime||0;await write('progress',{id:episode.id,seconds:episode.progress});}}
 let playbackFrame;
 function activeAudio(target){return target===audio&&!!playbackSource&&target.currentSrc===playbackSource;}
@@ -820,7 +792,7 @@ function connectAudioEvents(){
   ratechange:()=>{mediaControls?.sync(true);},
   loadedmetadata:()=>{mediaControls?.sync(true);},
   pause:()=>{transcriptSync.drain().catch(error=>console.warn(error.message));if(!audio.paused)return;cancelAnimationFrame(playbackFrame);updatePlayback();saveProgress().catch(report);},
-  ended:()=>{if(jlptUI&&clipEnd===null){jlptUI.session.tick(true);saveProgress().catch(report);return;}if(shadowingUI?.controller.active||!audio.ended)return;const wasClip=clipEnd!==null,wasPractice=practice.enabled;if(clipEnd===null)practice.tick(episode?.segments||[],practiceOptions(prefs),true);saveProgress().catch(report);updatePlayback();if(!wasClip&&!wasPractice&&prefs.continuous)switchEpisode(1,true).catch(report);}
+  ended:()=>{if(shadowingUI?.controller.active||!audio.ended)return;const wasClip=clipEnd!==null,wasPractice=practice.enabled;if(clipEnd===null)practice.tick(episode?.segments||[],practiceOptions(prefs),true);saveProgress().catch(report);updatePlayback();if(!wasClip&&!wasPractice&&prefs.continuous)switchEpisode(1,true).catch(report);}
  });
 }
 connectAudioEvents();
@@ -945,7 +917,7 @@ async function synchronizeEpisodeRevision(e){
  }catch(error){const message='本机已保存 · 同步尚未完成：'+error.message;const status=$('#editor-local-status');if(status)status.textContent=message;toast(message);return {queued:false};}
 }
 async function editEpisodeSentence(index=0){
- jlptUI?.close();
+
   const id=episode?.id;if(!id)return;
   const document=transcriptData(episode);
   const persist=async(before,after,index)=>{
@@ -1445,7 +1417,7 @@ function podcastImport(){
   });
 }
 async function navigate(target,{replaceRoute=false,folder='',mode,showId='',updateHistory=true}={}){
- jlptUI?.close();
+
  shadowingUI?.close();
  const enteringFavorites=target==='library'&&mode==='favorites'&&view==='library'&&libraryMode==='podcasts';
  rememberLibrary();delete main.dataset.libraryPositionKey;resetClip();if(immersive)toggleImmersive();
@@ -1458,7 +1430,7 @@ async function navigate(target,{replaceRoute=false,folder='',mode,showId='',upda
 function returnToParent(){if(!backAppRoute())navigate('library',{mode:streamURL(episode)?'podcasts':'local',showId:episode?.podcast?.showId||''}).catch(report);}
 document.querySelectorAll('[data-nav]').forEach(b=>b.onclick=()=>{if(modal.open)closeModal();navigate(b.dataset.nav,{mode:b.dataset.nav==='library'?libraryMode:undefined}).catch(report);});
 async function restoreRoute(route){
- jlptUI?.close();
+
  if(route.view==='player'){if(episode?.id!==route.id||view!=='player')await openEpisode(route.id,undefined,{updateHistory:false});}
  else if(view!==route.view||route.view==='library'&&(libraryFolder!==(route.id||'')||libraryMode!==(route.favorites?'favorites':route.podcasts?'podcasts':'local')||podcastShowId!==(route.showId||'')))await navigate(route.view,{updateHistory:false,folder:route.id||'',mode:route.favorites?'favorites':route.podcasts?'podcasts':'local',showId:route.showId||''});
 }
@@ -1466,7 +1438,7 @@ bindRouteRestore(window,restoreRoute,report);
 const installedApp=()=>navigator.standalone===true||matchMedia('(display-mode: standalone)').matches;
 bindHomeEdgeGuard(document,()=>(phone||installedApp())&&view!=='player'&&!immersive&&!modal.open&&(view!=='library'||!libraryFolder&&!podcastShowId));
 window.addEventListener('pageshow',event=>{if(event.persisted){setNav();applyPrefs();window.scrollTo(0,0);}});
-document.addEventListener('keydown',e=>{if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='s'&&$('#save-editor-file')){e.preventDefault();$('#save-editor-file').click();return;}if(e.defaultPrevented||modal.open||jlptUI||document.activeElement?.closest('button,[role=button],a')||['INPUT','TEXTAREA','SELECT'].includes(document.activeElement?.tagName))return;if(e.code==='Space'&&episode){e.preventDefault();togglePlay();}if(e.key==='ArrowRight'&&episode)jump(Math.min(episode.segments.length-1,current+1),true);if(e.key==='ArrowLeft'&&episode)jump(Math.max(0,current-1),true);if(e.key==='Escape'&&immersive)toggleImmersive();if(e.key.toLowerCase()==='r'&&episode)jump(Math.max(0,current),true);});
+document.addEventListener('keydown',e=>{if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='s'&&$('#save-editor-file')){e.preventDefault();$('#save-editor-file').click();return;}if(e.defaultPrevented||modal.open||document.activeElement?.closest('button,[role=button],a')||['INPUT','TEXTAREA','SELECT'].includes(document.activeElement?.tagName))return;if(e.code==='Space'&&episode){e.preventDefault();togglePlay();}if(e.key==='ArrowRight'&&episode)jump(Math.min(episode.segments.length-1,current+1),true);if(e.key==='ArrowLeft'&&episode)jump(Math.max(0,current-1),true);if(e.key==='Escape'&&immersive)toggleImmersive();if(e.key.toLowerCase()==='r'&&episode)jump(Math.max(0,current),true);});
 applyPrefs();matchMedia('(prefers-color-scheme: dark)').addEventListener('change',applyPrefs);
 try{if(['localhost','127.0.0.1'].includes(location.hostname)){const r=await fetch(new URL('api/status',BASE));if(r.ok){const status=await r.json();backend=status.available===true;backendVersion=status.version||1;}}}catch{}
 if('serviceWorker'in navigator&&window.isSecureContext)navigator.serviceWorker.register(new URL('sw.js',BASE),{scope:BASE.pathname}).catch(console.error);
